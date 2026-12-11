@@ -46,8 +46,9 @@ public sealed class DalamudPreparation
                 }
                 EnsureGameVersion(gameVersion, supported, options.IgnoreGameVersion);
                 progress?.Report("KR Dalamud 로컬 빌드를 확인하는 중입니다…");
-                if (!await DalamudPackageStore.ValidateBinaryAsync(binaries, null, cancellationToken).ConfigureAwait(false))
-                    throw new LauncherException("Dalamud 로컬 빌드 파일이 없거나 무결성 검사를 통과하지 못했습니다.");
+                var missingFiles = DalamudPackageStore.GetMissingBinaryFiles(binaries).ToArray();
+                if (missingFiles.Length > 0)
+                    throw new LauncherException($"Dalamud 로컬 빌드에 필수 파일이 없습니다: {string.Join(", ", missingFiles)}");
                 runtimeVersion = null;
             }
             else
@@ -60,7 +61,7 @@ public sealed class DalamudPreparation
                     info.AssemblyVersion.Trim('.').Length == 0 || string.IsNullOrWhiteSpace(info.Hash))
                     throw new LauncherException("KR Dalamud 배포 버전 정보가 올바르지 않습니다.");
                 binaries = DalamudPackageStore.Under(Path.Combine(userDirectory, "addon", "Hooks"), info.AssemblyVersion);
-                if (forceRedownload || !await DalamudPackageStore.ValidateBinaryAsync(binaries, info.Hash, cancellationToken).ConfigureAwait(false))
+                if (forceRedownload || !await DalamudPackageStore.ValidateReleaseBinaryAsync(binaries, info.Hash, cancellationToken).ConfigureAwait(false))
                 {
                     progress?.Report("KR Dalamud를 다운로드하는 중입니다…");
                     var stage = store.CreateStagingDirectory();
@@ -70,7 +71,7 @@ public sealed class DalamudPreparation
                         await store.DownloadAsync(FreshUri(DalamudPackageStore.DownloadUri(info.DownloadUrl)), archive, cancellationToken).ConfigureAwait(false);
                         var extracted = Path.Combine(stage, "files");
                         DalamudPackageStore.ExtractArchive(archive, extracted, cancellationToken);
-                        if (!await DalamudPackageStore.ValidateBinaryAsync(extracted, info.Hash, cancellationToken).ConfigureAwait(false))
+                        if (!await DalamudPackageStore.ValidateReleaseBinaryAsync(extracted, info.Hash, cancellationToken).ConfigureAwait(false))
                             throw new LauncherException("다운로드한 KR Dalamud의 무결성을 확인하지 못했습니다.");
                         AtomicFile.Write(Path.Combine(extracted, "version.json"), JsonSerializer.SerializeToUtf8Bytes(info));
                         store.ReplaceDirectory(extracted, binaries);

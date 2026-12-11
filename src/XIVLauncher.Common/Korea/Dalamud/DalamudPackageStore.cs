@@ -9,7 +9,7 @@ namespace XIVLauncher.Common.Korea.Dalamud;
 internal sealed class DalamudPackageStore(HttpClient client, string stagingRoot, Func<bool> isGameRunning)
 {
     internal static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
-    internal static readonly string[] RequiredFiles =
+    private static readonly string[] RequiredFiles =
     [
         "Dalamud.Injector.exe", "Dalamud.Injector.dll", "Dalamud.Injector.runtimeconfig.json",
         "Dalamud.Boot.dll", "Dalamud.dll", "nethost.dll", "Dalamud.runtimeconfig.json",
@@ -149,14 +149,16 @@ internal sealed class DalamudPackageStore(HttpClient client, string stagingRoot,
         return string.Equals(Convert.ToHexString(bytes), expected, StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static async Task<bool> ValidateBinaryAsync(string directory, string? manifestHash, CancellationToken ct)
+    internal static IEnumerable<string> GetMissingBinaryFiles(string directory) =>
+        RequiredFiles.Where(name => !File.Exists(Under(directory, name)));
+
+    internal static async Task<bool> ValidateReleaseBinaryAsync(string directory, string manifestHash, CancellationToken ct)
     {
         try
         {
-            if (RequiredFiles.Any(name => !File.Exists(Under(directory, name)))) return false;
+            if (GetMissingBinaryFiles(directory).Any()) return false;
             var hashPath = Under(directory, "hashes.json");
-            if (manifestHash is null && !File.Exists(hashPath)) return true;
-            if (!string.IsNullOrWhiteSpace(manifestHash) && !await HashMatchesAsync(hashPath, manifestHash, false, ct).ConfigureAwait(false))
+            if (string.IsNullOrWhiteSpace(manifestHash) || !await HashMatchesAsync(hashPath, manifestHash, false, ct).ConfigureAwait(false))
                 return false;
             var hashes = JsonSerializer.Deserialize<Dictionary<string, string>>(await File.ReadAllBytesAsync(hashPath, ct).ConfigureAwait(false));
             if (hashes is null || hashes.Count == 0 || RequiredFiles.Any(name => !hashes.ContainsKey(name))) return false;

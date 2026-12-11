@@ -636,14 +636,14 @@ public partial class MainWindow : Window
             var running = Process.GetProcessesByName("ffxiv_dx11");
             try
             {
-                var candidates = new List<Process>();
+                var candidates = new List<InjectionTarget>();
                 var accessDenied = false;
                 foreach (var process in running)
                 {
                     try
                     {
                         if (!process.HasExited && string.Equals(process.MainModule?.FileName, expectedPath, StringComparison.OrdinalIgnoreCase))
-                            candidates.Add(process);
+                            candidates.Add(new InjectionTarget(process, process.StartTime, process.MainWindowTitle));
                     }
                     catch (Win32Exception) { accessDenied = true; }
                     catch (InvalidOperationException) { }
@@ -652,31 +652,42 @@ public partial class MainWindow : Window
                     throw new LauncherException(accessDenied
                         ? "게임 프로세스에 접근하지 못했습니다. 게임이 관리자 권한으로 실행 중이라면 런처도 관리자 권한으로 실행해 주세요."
                         : "지정한 설치 경로에서 실행 중인 게임을 찾지 못했습니다. 게임을 먼저 실행하거나 게임 설치 경로를 확인해 주세요.");
-                var target = SelectInjectionTarget(candidates);
-                if (target is null) { Status.Text = "Dalamud 수동 연결을 취소했습니다."; return; }
+                var selected = SelectInjectionTarget(candidates);
+                if (selected is null) { Status.Text = "Dalamud 수동 연결을 취소했습니다."; return; }
+                selected.EnsureStillRunning();
+                var target = selected.Process;
                 var gamePath = KrDalamudGameRunner.GetInjectionTargetPath(target);
-                var startedAt = target.StartTime;
                 var gameVersion = (await File.ReadAllTextAsync(Path.Combine(Path.GetDirectoryName(gamePath)!, "ffxivgame.ver"), closing.Token)).Trim();
                 SaveSettings();
                 Status.Text = "실행 중인 게임에 연결할 Dalamud를 준비하는 중입니다…";
                 var prepared = await dalamudPreparation.PrepareAsync(options, gameVersion,
                     new Progress<string>(message => Status.Text = message), closing.Token);
-                target.Refresh();
-                if (target.HasExited || target.StartTime != startedAt)
-                    throw new LauncherException("선택한 게임이 종료되었거나 다시 실행되었습니다. 수동 연결을 다시 눌러 주세요.");
-                Status.Text = "실행 중인 게임에 Dalamud를 연결하는 중입니다…";
+                selected.EnsureStillRunning();
+                Status.Text = $"PID {target.Id}에 Dalamud를 연결하는 중입니다…";
                 launching = true;
                 try { await new KrDalamudGameRunner().InjectAsync(target, prepared, options, closing.Token); }
                 finally { launching = false; }
-                Status.Text = "선택한 게임에 KR Dalamud를 연결했습니다.";
+                Status.Text = $"PID {target.Id}에 KR Dalamud를 연결했습니다.";
             }
             finally { foreach (var process in running) process.Dispose(); }
         });
     }
 
-    private Process? SelectInjectionTarget(IReadOnlyList<Process> games)
+    private sealed record InjectionTarget(Process Process, DateTime StartedAt, string WindowTitle)
     {
-        if (games.Count == 1) return games[0];
+        public string Label => $"PID {Process.Id} · {StartedAt:HH:mm:ss} · {(string.IsNullOrWhiteSpace(WindowTitle) ? "파이널판타지 XIV" : WindowTitle)}";
+
+        public void EnsureStillRunning()
+        {
+            Process.Refresh();
+            if (Process.HasExited || Process.StartTime != StartedAt)
+                throw new LauncherException("선택한 게임이 종료되었거나 다시 실행되었습니다. 수동 연결을 다시 눌러 주세요.");
+        }
+    }
+
+    private InjectionTarget? SelectInjectionTarget(IReadOnlyList<InjectionTarget> games)
+    {
+        var targets = games.OrderBy(game => game.Process.Id).ToArray();
         var dialog = new Window
         {
             Owner = this, Title = "Dalamud를 연결할 게임 선택", Width = 440,
@@ -685,22 +696,27 @@ public partial class MainWindow : Window
             Background = Background, Foreground = Foreground, FontFamily = FontFamily, FontSize = FontSize
         };
         var content = new StackPanel { Margin = new Thickness(20) };
-        content.Children.Add(new TextBlock { Text = "연결할 게임을 선택해 주세요.", Margin = new Thickness(0, 0, 0, 12) });
-        var picker = new ComboBox
+        content.Children.Add(new TextBlock { Text = "PID와 실행 시각을 확인하고 연결할 게임을 선택해 주세요.", Margin = new Thickness(0, 0, 0, 12), TextWrapping = TextWrapping.Wrap });
+        var picker = new ListBox
         {
-            ItemsSource = games.Select(game => $"PID {game.Id} · {game.MainWindowTitle}").ToArray(),
-            SelectedIndex = 0, Margin = new Thickness(0, 0, 0, 16)
+            ItemsSource = targets.Select(game => game.Label).ToArray(),
+            SelectedIndex = targets.Length == 1 ? 0 : -1,
+            MaxHeight = 240, Margin = new Thickness(0, 0, 0, 16)
         };
+        System.Windows.Automation.AutomationProperties.SetName(picker, "연결할 게임 프로세스");
         content.Children.Add(picker);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var connect = new Button { Content = "연결", IsDefault = true, Margin = new Thickness(0, 0, 8, 0) };
+        var connect = new Button { Content = "연결", IsDefault = true, IsEnabled = picker.SelectedIndex >= 0, Margin = new Thickness(0, 0, 8, 0) };
+        picker.SelectionChanged += (_, _) => connect.IsEnabled = picker.SelectedIndex >= 0;
         connect.Click += (_, _) => dialog.DialogResult = true;
         buttons.Children.Add(connect);
         buttons.Children.Add(new Button { Content = "취소", IsCancel = true });
         content.Children.Add(buttons);
         dialog.Content = content;
-        return dialog.ShowDialog() == true && picker.SelectedIndex >= 0 ? games[picker.SelectedIndex] : null;
+        dialog.Loaded += (_, _) => picker.Focus();
+        return dialog.ShowDialog() == true && picker.SelectedIndex >= 0 ? targets[picker.SelectedIndex] : null;
     }
+
     private async void Launch_Click(object sender, RoutedEventArgs e)
     {
         await RunBusyAsync(async () =>
